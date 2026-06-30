@@ -1,0 +1,93 @@
+name: Release plugin zip
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Read version
+        id: meta
+        run: |
+          TAG="${GITHUB_REF#refs/tags/}"
+          VERSION="${TAG#v}"
+          echo "tag=$TAG"         >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Verify version matches plugin headers
+        run: |
+          HEADER_VERSION=$(grep -oP '^\s*\*\s*Version:\s*\K[0-9A-Za-z.\-]+' ws-fuzzy-search.php | head -1)
+          CONST_VERSION=$(grep -oP "WS_FZ_VERSION',\s*'\K[0-9A-Za-z.\-]+" ws-fuzzy-search.php | head -1)
+          README_VERSION=$(grep -oP '^Stable tag:\s*\K[0-9A-Za-z.\-]+' readme.txt | head -1)
+          echo "Header:   $HEADER_VERSION"
+          echo "Constant: $CONST_VERSION"
+          echo "Readme:   $README_VERSION"
+          echo "Tag:      ${{ steps.meta.outputs.version }}"
+          if [ "$HEADER_VERSION" != "${{ steps.meta.outputs.version }}" ]; then
+            echo "::error::Plugin header version ($HEADER_VERSION) != tag version (${{ steps.meta.outputs.version }})"
+            exit 1
+          fi
+          if [ "$CONST_VERSION" != "${{ steps.meta.outputs.version }}" ]; then
+            echo "::error::WS_FZ_VERSION constant ($CONST_VERSION) != tag version (${{ steps.meta.outputs.version }})"
+            exit 1
+          fi
+          if [ "$README_VERSION" != "${{ steps.meta.outputs.version }}" ]; then
+            echo "::error::readme.txt Stable tag ($README_VERSION) != tag version (${{ steps.meta.outputs.version }})"
+            exit 1
+          fi
+
+      - name: Build plugin zip
+        run: |
+          mkdir -p build/ws-fuzzy-search
+          rsync -a \
+            --exclude='.git' \
+            --exclude='.github' \
+            --exclude='.gitignore' \
+            --exclude='.gitattributes' \
+            --exclude='*.zip' \
+            --exclude='build' \
+            --exclude='node_modules' \
+            --exclude='tests' \
+            ./ build/ws-fuzzy-search/
+          cd build
+          zip -r ../ws-fuzzy-search.zip ws-fuzzy-search
+          cd ..
+          ls -la ws-fuzzy-search.zip
+
+      - name: Generate changelog from commits
+        id: changelog
+        run: |
+          PREV_TAG=$(git describe --tags --abbrev=0 --exclude="${{ steps.meta.outputs.tag }}" 2>/dev/null || echo "")
+          {
+            echo "changelog<<__EOF__"
+            if [ -n "$PREV_TAG" ]; then
+              echo "**Changes since $PREV_TAG:**"
+              echo ""
+              git log "$PREV_TAG..${{ steps.meta.outputs.tag }}" --pretty=format:"- %s (%h)"
+            else
+              echo "**Initial release.**"
+            fi
+            echo ""
+            echo "__EOF__"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Create / update release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: WS Fuzzy Search ${{ steps.meta.outputs.version }}
+          body: ${{ steps.changelog.outputs.changelog }}
+          files: ws-fuzzy-search.zip
+          draft: false
+          prerelease: false
